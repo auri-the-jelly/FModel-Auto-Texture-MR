@@ -1,29 +1,83 @@
 import bpy
 import json
 import os
-from .normal_converter import create_normal_converter
+import re
 import logging
 
 logging.basicConfig(level=logging.INFO)
 
 
 def remove_nodes(node_tree):
-    for node in node_tree.nodes:
+    for node in list(node_tree.nodes):
         node_tree.nodes.remove(node)
-        logging.info("scene material cleared!")
 
 
-def find_textures(base_path, textures):
-    print("running")
-    for root, dirs, files in os.walk(base_path):
-        print(root, dirs, files)
-        for filename in files:
-            for texture_type, texture_name in textures.items():
-                expected_texture_name = f"{texture_name}.png"
-                if filename.startswith(expected_texture_name):
-                    abs_texture_path = os.path.join(root, filename)
-                    return abs_texture_path, texture_type
-    return None, None
+SUPPORTED_TEXTURE_EXTENSIONS = (
+    ".png",
+    ".tga",
+    ".tif",
+    ".tiff",
+    ".bmp",
+    ".jpg",
+    ".jpeg",
+    ".exr",
+    ".hdr",
+    ".dds",
+)
+
+
+def find_texture_path(texture_name, directories):
+    """Locate the first texture whose filename starts with texture_name."""
+    if not texture_name:
+        return None
+
+    normalized = texture_name.lower()
+
+    for base_path in directories:
+        if not os.path.isdir(base_path):
+            continue
+
+        for root, _, files in os.walk(base_path):
+            for filename in files:
+                name_lower = filename.lower()
+                if not name_lower.startswith(normalized):
+                    continue
+
+                _, ext = os.path.splitext(filename)
+                if ext.lower() not in SUPPORTED_TEXTURE_EXTENSIONS:
+                    continue
+
+                return os.path.join(root, filename)
+
+    return None
+
+
+def normalize_texture_key(name):
+    return re.sub(r"[\s_]+", "", name).lower()
+
+
+CANONICAL_MAP = {
+    "diffuse": "Diffuse",
+    "basecolor": "Diffuse",
+    "opacitymask": "OpacityMask",
+    "alpha": "OpacityMask",
+    "orm": "ORM",
+    "specular": "Specular",
+    "emission": "Emission",
+    "emissive": "Emission",
+    "normal": "Normal",
+}
+
+CANONICAL_SETTINGS = {
+    "Diffuse": {"colorspace": "sRGB"},
+    "OpacityMask": {"colorspace": "Non-Color"},
+    "ORM": {"colorspace": "sRGB"},
+    "Specular": {"colorspace": "Non-Color"},
+    "Emission": {"colorspace": "Non-Color"},
+    "Normal": {"colorspace": "Non-Color"},
+}
+
+TARGET_CANONICALS = ["Diffuse", "OpacityMask", "ORM", "Specular", "Emission", "Normal"]
 
 
 def setup_material(context, json_file_path, texture_directories):
@@ -35,10 +89,6 @@ def setup_material(context, json_file_path, texture_directories):
         print("Error: Texture directories path is not provided.")
         return {"CANCELLED"}
 
-    create_normal_converter()
-
-    opengl_directx_flip = 1.0
-
     with open(json_file_path, "r") as json_file:
         try:
             mat_data = json.load(json_file)
@@ -46,180 +96,154 @@ def setup_material(context, json_file_path, texture_directories):
             print(f"Error decoding JSON in file '{json_file_path}': {e}")
             mat_data = {}
 
-    textures = mat_data.get("Textures", {})
-    textures = {
-        key: value.split("/")[-1].split(".")[0] for key, value in textures.items()
-    }
+    textures = {}
+    if isinstance(mat_data, dict):
+        raw_textures = mat_data.get("Textures", {})
+        textures = {
+            key: value.split("/")[-1].split(".")[0]
+            for key, value in raw_textures.items()
+            if isinstance(value, str)
+        }
+    elif isinstance(mat_data, list) and mat_data:
+        textures_param_vals = mat_data[0].get("TextureParameterValues", [])
+        pattern = re.compile(r"^/Game(.+)\..+$")
+        for value in textures_param_vals:
+            param_info = value.get("ParameterInfo", {})
+            param_value = value.get("ParameterValue", {})
+            param_name = param_info.get("Name")
+            param_texture_path = param_value.get("ObjectPath")
+            if not param_name or not param_texture_path:
+                continue
+            match = pattern.match(param_texture_path)
+            if not match:
+                continue
+            path_parts = match.group(1).split("/")
+            identifier = path_parts[-1]
+            textures[param_name] = identifier.split(".")[0]
 
     material_name = os.path.splitext(os.path.basename(json_file_path))[0]
 
-    print(f"Materi Name: {material_name}")
+    print(f"Material Name: {material_name}")
 
     material = bpy.data.materials.get(material_name)
 
-    if material:
-        material.use_nodes = True
-        nodes = material.node_tree.nodes
-        remove_nodes(material.node_tree)
-
-        principled_node = material.node_tree.nodes.new(type="ShaderNodeBsdfPrincipled")
-        separate_rgb_node = material.node_tree.nodes.new(type="ShaderNodeSeparateRGB")
-        separate_rgb_node.location = (-576, -487)
-        separate_rgb_node3 = material.node_tree.nodes.new(type="ShaderNodeSeparateRGB")
-        separate_rgb_node3.location = (-805, 112)
-        mix_rgb_node = material.node_tree.nodes.new(type="ShaderNodeMixRGB")
-        mix_rgb_node.location = (-524, 124)
-        mix_rgb_node2 = material.node_tree.nodes.new(type="ShaderNodeMixRGB")
-        mix_rgb_node2.location = (-224, 124)
-        invert_node = material.node_tree.nodes.new(type="ShaderNodeInvert")
-        invert_node.location = (-577, -346)
-        normal_map_node = material.node_tree.nodes.new(type="ShaderNodeNormalMap")
-        normal_map_node.location = (-233, -824)
-        rgb_node = material.node_tree.nodes.new(type="ShaderNodeRGB")
-        rgb_node.location = (-533, -124)
-
-        normal_converter = nodes.get("Normal_Convert")
-
-        if not normal_converter:
-            create_normal_converter()
-            normal_converter = nodes.new("ShaderNodeGroup")
-            normal_converter.node_tree = bpy.data.node_groups["Normal_Convert"]
-            normal_converter.location = (-593, -810)
-
-        principled_node.inputs["Subsurface Weight"].default_value = 0.008
-        principled_node.inputs["Subsurface Radius"].default_value = (1.0, 0.2, 0.1)
-        principled_node.inputs["Subsurface Anisotropy"].default_value = 0.8
-        mix_rgb_node.blend_type = "MULTIPLY"
-        mix_rgb_node2.blend_type = "MULTIPLY"
-        mix_rgb_node.use_clamp = True
-        mix_rgb_node2.use_clamp = True
-        rgb_node.outputs[0].default_value = (1.0, 0.230, 0.120, 1.0)
-        material.node_tree.links.new(rgb_node.outputs[0], principled_node.inputs[2])
-
-        y_coordinate = 550
-
-        material_output_node = material.node_tree.nodes.new(
-            type="ShaderNodeOutputMaterial"
-        )
-        material.node_tree.links.new(
-            principled_node.outputs[0], material_output_node.inputs[0]
-        )
-        material_output_node.location.x = 300
-
-        print("Textures Dictionary:", textures)
-
-        for texture_type, texture_name in textures.items():
-            expected_texture_name = f"{texture_name}.png"
-
-            found = False
-            print("Texture Directory: ", texture_directories)
-            for texture_directory in texture_directories.split(";"):
-                abs_texture_path, found_texture_type = find_textures(
-                    texture_directory, {texture_type: texture_name}
-                )
-
-                if abs_texture_path:
-                    print(f"Texture found: {abs_texture_path}")
-                    found = True
-
-                    texture_node = material.node_tree.nodes.new(
-                        type="ShaderNodeTexImage"
-                    )
-                    texture_node.label = f"{material_name}_{found_texture_type}"
-                    texture_node.location.x = -1200
-                    texture_node.location.y = y_coordinate
-
-                    y_coordinate -= 290
-
-                    try:
-                        texture_node.image = bpy.data.images.load(abs_texture_path)
-
-                        if found_texture_type in [
-                            "Normal",
-                            "ORM",
-                            "Mask_Tex",
-                            "PM_SpecularMasks",
-                        ]:
-                            texture_node.image.colorspace_settings.name = "Non-Color"
-
-                        print(f"Loaded texture: {abs_texture_path}")
-
-                        if found_texture_type == "BaseColor":
-                            material.node_tree.links.new(
-                                texture_node.outputs[0], mix_rgb_node.inputs[1]
-                            )
-                            material.node_tree.links.new(
-                                mix_rgb_node.outputs[0], mix_rgb_node2.inputs[1]
-                            )
-                            material.node_tree.links.new(
-                                separate_rgb_node.outputs[0], mix_rgb_node2.inputs[2]
-                            )
-                            material.node_tree.links.new(
-                                mix_rgb_node2.outputs[0], principled_node.inputs[0]
-                            )
-                        elif found_texture_type == "SSS":
-                            material.node_tree.links.new(
-                                texture_node.outputs[0], principled_node.inputs[3]
-                            )
-                        elif found_texture_type == "ORM":
-                            material.node_tree.links.new(
-                                texture_node.outputs[0], separate_rgb_node.inputs[0]
-                            )
-                            material.node_tree.links.new(
-                                texture_node.outputs[1], invert_node.inputs[1]
-                            )
-                            material.node_tree.links.new(
-                                invert_node.outputs[0], principled_node.inputs[7]
-                            )
-                            material.node_tree.links.new(
-                                separate_rgb_node.outputs[1], principled_node.inputs[9]
-                            )
-                            material.node_tree.links.new(
-                                separate_rgb_node.outputs[2], principled_node.inputs[6]
-                            )
-                        elif found_texture_type == "Normal":
-                            material.node_tree.links.new(
-                                texture_node.outputs[0], normal_converter.inputs[0]
-                            )
-                            material.node_tree.links.new(
-                                normal_converter.outputs[0], normal_map_node.inputs[1]
-                            )
-                            normal_converter.inputs[1].default_value = (
-                                opengl_directx_flip
-                            )
-                            material.node_tree.links.new(
-                                normal_map_node.outputs[0], principled_node.inputs[22]
-                            )
-                        elif found_texture_type == "Mask":
-                            material.node_tree.links.new(
-                                texture_node.outputs[0], separate_rgb_node3.inputs[0]
-                            )
-                            material.node_tree.links.new(
-                                texture_node.outputs[0], mix_rgb_node.inputs[2]
-                            )
-                            material.node_tree.links.new(
-                                separate_rgb_node3.outputs[0], mix_rgb_node.inputs[0]
-                            )
-                        else:
-                            print(f"Unhandled texture type: {found_texture_type}")
-
-                        print(
-                            "Number of links in material:",
-                            len(material.node_tree.links),
-                        )
-                        print("Nodes in material:", len(material.node_tree.nodes))
-                    except RuntimeError as e:
-                        print(f"Error loading image '{abs_texture_path}': {e}")
-
-                    break
-
-            if not found:
-                print(
-                    f"No matching texture found for material '{material_name}' and type '{texture_type}'."
-                )
-
-    else:
+    if not material:
         print(f"Material '{material_name}' not found in Blender.")
+        return
+
+    material.use_nodes = True
+    node_tree = material.node_tree
+    remove_nodes(node_tree)
+
+    nodes = node_tree.nodes
+    links = node_tree.links
+
+    principled_node = nodes.new(type="ShaderNodeBsdfPrincipled")
+    principled_node.location = (0, 0)
+
+    material_output_node = nodes.new(type="ShaderNodeOutputMaterial")
+    material_output_node.location = (320, 0)
+    links.new(principled_node.outputs["BSDF"], material_output_node.inputs["Surface"])
+
+    multiply_node = nodes.new(type="ShaderNodeMixRGB")
+    multiply_node.label = "Diffuse * AO"
+    multiply_node.blend_type = "MULTIPLY"
+    multiply_node.inputs["Fac"].default_value = 0.5
+    multiply_node.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1.0)
+    multiply_node.inputs["Color2"].default_value = (1.0, 1.0, 1.0, 1.0)
+    multiply_node.location = (-280, 60)
+    links.new(multiply_node.outputs["Color"], principled_node.inputs["Base Color"])
+
+    # Prepare helpers for nodes reused across textures.
+    separate_rgb_node = None
+    normal_map_node = None
+
+    texture_directories_list = [
+        directory.strip()
+        for directory in texture_directories.split(";")
+        if directory.strip()
+    ]
+
+    canonical_identifiers = {}
+    for texture_type, texture_name in textures.items():
+        canonical = CANONICAL_MAP.get(normalize_texture_key(texture_type))
+        if canonical and canonical not in canonical_identifiers:
+            canonical_identifiers[canonical] = texture_name
+
+    texture_y = 280
+
+    print("Canonical textures:", canonical_identifiers)
+
+    for canonical in TARGET_CANONICALS:
+        identifier = canonical_identifiers.get(canonical)
+        if not identifier:
+            continue
+
+        abs_texture_path = find_texture_path(identifier, texture_directories_list)
+
+        if not abs_texture_path:
+            print(
+                f"No matching texture found for material '{material_name}' "
+                f"and canonical '{canonical}'."
+            )
+            continue
+
+        texture_node = nodes.new(type="ShaderNodeTexImage")
+        texture_node.label = f"{material_name}_{canonical}"
+        texture_node.name = f"{canonical}_Texture"
+        texture_node.location = (-860, texture_y)
+        texture_y -= 260
+
+        try:
+            image = bpy.data.images.load(abs_texture_path)
+            texture_node.image = image
+            colorspace = CANONICAL_SETTINGS.get(canonical, {}).get("colorspace")
+            if colorspace:
+                texture_node.image.colorspace_settings.name = colorspace
+        except RuntimeError as e:
+            print(f"Error loading image '{abs_texture_path}': {e}")
+            nodes.remove(texture_node)
+            continue
+
+        color_output = texture_node.outputs.get("Color")
+        alpha_output = texture_node.outputs.get("Alpha")
+
+        if canonical == "Diffuse":
+            if color_output:
+                links.new(color_output, multiply_node.inputs["Color1"])
+        elif canonical == "OpacityMask":
+            target_output = alpha_output or color_output
+            if target_output:
+                links.new(target_output, principled_node.inputs["Alpha"])
+        elif canonical == "ORM":
+            if not separate_rgb_node:
+                separate_rgb_node = nodes.new(type="ShaderNodeSeparateRGB")
+                separate_rgb_node.location = (-520, -60)
+            if color_output:
+                links.new(color_output, separate_rgb_node.inputs["Image"])
+                links.new(separate_rgb_node.outputs[0], multiply_node.inputs["Color2"])
+                links.new(separate_rgb_node.outputs[1], principled_node.inputs["Roughness"])
+                links.new(separate_rgb_node.outputs[2], principled_node.inputs["Metallic"])
+        elif canonical == "Specular":
+            specular_input = (
+                principled_node.inputs.get("Specular IOR Level")
+                or principled_node.inputs.get("Specular")
+            )
+            if color_output and specular_input:
+                links.new(color_output, specular_input)
+        elif canonical == "Emission":
+            if color_output:
+                links.new(color_output, principled_node.inputs["Emission Strength"])
+        elif canonical == "Normal":
+            if not normal_map_node:
+                normal_map_node = nodes.new(type="ShaderNodeNormalMap")
+                normal_map_node.location = (-280, -320)
+                normal_map_node.space = "TANGENT"
+            if color_output:
+                links.new(color_output, normal_map_node.inputs["Color"])
+                links.new(normal_map_node.outputs["Normal"], principled_node.inputs["Normal"])
+
+        print(f"Loaded texture: {abs_texture_path}")
 
 
 class MATERIAL_OT_setup(bpy.types.Operator):
