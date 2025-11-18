@@ -252,17 +252,48 @@ class MATERIAL_OT_setup(bpy.types.Operator):
 
     def execute(self, context):
         json_file_path = context.scene.json_file_path
+        materials_directory = context.scene.materials_directory
         texture_directories = context.scene.texture_directories
-
-        if not json_file_path or not os.path.isfile(json_file_path):
-            self.report({"ERROR"}, "JSON file path is not valid or not provided.")
-            return {"CANCELLED"}
 
         if not texture_directories:
             self.report({"ERROR"}, "Texture directories path is not provided.")
             return {"CANCELLED"}
 
-        setup_material(context, json_file_path, texture_directories)
+        json_targets = []
+
+        if materials_directory:
+            if not os.path.isdir(materials_directory):
+                self.report({"ERROR"}, "Materials directory path is not valid.")
+                return {"CANCELLED"}
+
+            json_targets = sorted(
+                [
+                    entry.path
+                    for entry in os.scandir(materials_directory)
+                    if entry.is_file() and entry.name.lower().endswith(".json")
+                ]
+            )
+
+            if not json_targets:
+                self.report(
+                    {"ERROR"}, "No JSON material files found in the selected directory."
+                )
+                return {"CANCELLED"}
+        elif json_file_path:
+            if not os.path.isfile(json_file_path):
+                self.report({"ERROR"}, "JSON file path is not valid or not provided.")
+                return {"CANCELLED"}
+            json_targets = [json_file_path]
+        else:
+            self.report(
+                {"ERROR"}, "Please select a JSON file or a folder containing materials."
+            )
+            return {"CANCELLED"}
+
+        for json_path in json_targets:
+            setup_material(context, json_path, texture_directories)
+
+        self.report({"INFO"}, f"Processed {len(json_targets)} material file(s).")
         return {"FINISHED"}
 
 
@@ -275,6 +306,7 @@ class Combine_PT_Panel(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         layout.label(text="How to Use")
+        layout.prop(context.scene, "materials_directory")
         layout.prop(context.scene, "json_file_path")
         layout.prop(context.scene, "texture_directories")
         layout.operator(MATERIAL_OT_setup.bl_idname, icon="MESH_DATA")
@@ -286,6 +318,10 @@ def register():
     bpy.types.Scene.json_file_path = bpy.props.StringProperty(
         name="JSON File Path", subtype="FILE_PATH"
     )
+    bpy.types.Scene.materials_directory = bpy.props.StringProperty(
+        name="Materials Folder", subtype="DIR_PATH",
+        description="Directory containing multiple JSON material files"
+    )
     bpy.types.Scene.texture_directories = bpy.props.StringProperty(
         name="Texture Directories", subtype="DIR_PATH"
     )
@@ -295,6 +331,7 @@ def unregister():
     bpy.utils.unregister_class(MATERIAL_OT_setup)
     bpy.utils.unregister_class(Combine_PT_Panel)
     del bpy.types.Scene.json_file_path
+    del bpy.types.Scene.materials_directory
     del bpy.types.Scene.texture_directories
 
 
