@@ -217,10 +217,10 @@ def setup_material(context, json_file_path, texture_directories):
                 links.new(target_output, principled_node.inputs["Alpha"])
         elif canonical == "ORM":
             if not separate_rgb_node:
-                separate_rgb_node = nodes.new(type="ShaderNodeSeparateRGB")
+                separate_rgb_node = nodes.new(type="ShaderNodeSeparateColor")
                 separate_rgb_node.location = (-520, -60)
             if color_output:
-                links.new(color_output, separate_rgb_node.inputs["Image"])
+                links.new(color_output, separate_rgb_node.inputs["Color"])
                 links.new(separate_rgb_node.outputs[0], multiply_node.inputs["Color2"])
                 links.new(separate_rgb_node.outputs[1], principled_node.inputs["Roughness"])
                 links.new(separate_rgb_node.outputs[2], principled_node.inputs["Metallic"])
